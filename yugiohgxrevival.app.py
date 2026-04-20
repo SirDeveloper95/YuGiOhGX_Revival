@@ -108,8 +108,6 @@ st.markdown(
 
 st.markdown('<div class="title-gx">Yu‑Gi‑Oh! GX Revival – Deck Checker</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle-gx">Analisi deck, banlist dedicata, carte premianti e moltiplicatore personalizzato.</div>', unsafe_allow_html=True)
-
-# immagine più piccola
 st.image("header.png", width=420)
 
 # ---------------------------------------------------------
@@ -120,7 +118,6 @@ st.image("header.png", width=420)
 def load_card_database_from_file():
     with open("cards.json", "r", encoding="utf-8") as f:
         data = json.load(f)
-    # struttura identica all'API: {"data": [ { "id": ..., "name": ... }, ... ]}
     id_to_name = {}
     if isinstance(data, dict) and "data" in data:
         for card in data["data"]:
@@ -129,7 +126,6 @@ def load_card_database_from_file():
             if cid and name:
                 id_to_name[cid] = name
     else:
-        # se è già una lista di carte
         for card in data:
             cid = str(card.get("id", "")).strip()
             name = card.get("name", "").strip()
@@ -426,28 +422,40 @@ def get_limit(norm_name: str) -> int:
         return 2
     return 3
 
+# 🔧 PARSER CORRETTO PER .YDK
 def parse_ydk(text: str):
     main, extra, side = [], [], []
     section = None
     for line in text.splitlines():
         line = line.strip()
-        if not line or line.startswith("#"):
+        if not line:
             continue
-        if line.lower() == "#main":
+
+        lower = line.lower()
+
+        # prima riconosciamo le sezioni
+        if lower == "#main":
             section = "main"
             continue
-        if line.lower() == "#extra":
+        if lower == "#extra":
             section = "extra"
             continue
-        if line.lower().startswith("!side"):
+        if lower.startswith("!side"):
             section = "side"
             continue
+
+        # commenti generici (es. #created by) fuori dalle sezioni
+        if line.startswith("#"):
+            continue
+
+        # aggiungiamo le carte alla sezione corrente
         if section == "main":
             main.append(line)
         elif section == "extra":
             extra.append(line)
         elif section == "side":
             side.append(line)
+
     return main, extra, side
 
 def convert_id_or_name(raw: str) -> str:
@@ -456,7 +464,6 @@ def convert_id_or_name(raw: str) -> str:
         if raw in ID_TO_NAME:
             return ID_TO_NAME[raw]
         else:
-            # ID non trovato nel database
             return f"[ID {raw} non trovato]"
     return raw
 
@@ -497,14 +504,12 @@ if not st.session_state["analyzed"]:
             main, extra, side = parse_ydk(text)
 
             if len(main) < 40:
-                st.error("Il Main Deck contiene meno di 40 carte. Il formato richiede almeno 40 carte.")
+                st.error(f"Il Main Deck contiene {len(main)} carte. Il formato richiede almeno 40 carte.")
             else:
-                # Conversione ID → Nome
                 main_names = [convert_id_or_name(c) for c in main]
                 extra_names = [convert_id_or_name(c) for c in extra]
                 side_names = [convert_id_or_name(c) for c in side]
 
-                # Conteggi e banlist
                 counts = Counter([normalize(c) for c in main_names + side_names])
 
                 violations = []
@@ -524,7 +529,6 @@ if not st.session_state["analyzed"]:
                         semi_over.append(norm_name)
                         violations.append(f"SEMILIMITATA: {norm_name} – {count} copie")
 
-                # Carte premianti e moltiplicatore
                 rewarded_found = []
                 Y = 0.0
                 seen_rewarded = set()
@@ -539,7 +543,6 @@ if not st.session_state["analyzed"]:
 
                 M = 1 + Y
 
-                # Costruzione report testuale curato
                 report_lines = []
                 report_lines.append("🃏 TORNEO GX REVIVAL – REPORT DECK")
                 report_lines.append("")
@@ -587,7 +590,7 @@ if not st.session_state["analyzed"]:
                 report_lines.append(f"M = 1 + Y = {M:.2f}x")
                 report_lines.append("")
                 report_lines.append("=== PUNTEGGIO MATCH ===")
-                report_lines.append(f"In caso di vittoria del match: 3 × {M:.2f} = {3*M:.2f:.2f} punti")
+                report_lines.append(f"In caso di vittoria del match: 3 × {M:.2f} = {3*M:.2f} punti")
                 report_lines.append("In caso di sconfitta: 0 punti")
 
                 report_text = "\n".join(report_lines)
@@ -645,7 +648,6 @@ else:
 
     st.markdown("---")
     st.markdown("#### Report completo")
-
     st.markdown(f"<div class='gx-mono'>{st.session_state['report']}</div>", unsafe_allow_html=True)
 
     st.download_button(
