@@ -609,7 +609,7 @@ if not st.session_state["analyzed"]:
                     "M": M,
                 }
                 st.session_state["analyzed"] = True
-                st.experimental_rerun()
+                st.rerun()
 
     st.markdown('</div>', unsafe_allow_html=True)
 
@@ -662,6 +662,6 @@ else:
         st.session_state["analyzed"] = False
         st.session_state["report"] = ""
         st.session_state["deck_info"] = {}
-        st.experimental_rerun()
+        st.rerun()
 
     st.markdown('</div>', unsafe_allow_html=True)
