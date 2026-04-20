@@ -1,5 +1,5 @@
 import streamlit as st
-import requests
+import json
 from collections import Counter
 
 # ---------------------------------------------------------
@@ -47,7 +47,7 @@ st.markdown(
         text-align: center;
         font-size: 0.95rem;
         color: #c7c7ff;
-        margin-bottom: 1.5rem;
+        margin-bottom: 1.0rem;
     }
     .gx-card {
         background: rgba(10, 12, 30, 0.9);
@@ -103,33 +103,53 @@ st.markdown(
 )
 
 # ---------------------------------------------------------
-# TITOLI
+# TITOLI + IMMAGINE
 # ---------------------------------------------------------
 
 st.markdown('<div class="title-gx">Yu‑Gi‑Oh! GX Revival – Deck Checker</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle-gx">Analisi deck, banlist dedicata, carte premianti e moltiplicatore personalizzato.</div>', unsafe_allow_html=True)
 
-st.image("header.png", use_column_width=True)
+# immagine più piccola
+st.image("header.png", width=420)
 
 # ---------------------------------------------------------
-# 1) CARICAMENTO DATABASE DA API
+# 1) CARICAMENTO DATABASE DA FILE LOCALE cards.json
 # ---------------------------------------------------------
 
 @st.cache_data(show_spinner=True)
-def load_card_database():
-    url = "https://db.ygoprodeck.com/api/v7/cardinfo.php"
-    r = requests.get(url)
-    r.raise_for_status()
-    data = r.json()["data"]
-    return {str(card["id"]): card["name"] for card in data}
+def load_card_database_from_file():
+    with open("cards.json", "r", encoding="utf-8") as f:
+        data = json.load(f)
+    # struttura identica all'API: {"data": [ { "id": ..., "name": ... }, ... ]}
+    id_to_name = {}
+    if isinstance(data, dict) and "data" in data:
+        for card in data["data"]:
+            cid = str(card.get("id", "")).strip()
+            name = card.get("name", "").strip()
+            if cid and name:
+                id_to_name[cid] = name
+    else:
+        # se è già una lista di carte
+        for card in data:
+            cid = str(card.get("id", "")).strip()
+            name = card.get("name", "").strip()
+            if cid and name:
+                id_to_name[cid] = name
+    return id_to_name
 
-with st.spinner("Caricamento database carte da YGOPRODeck..."):
-    try:
-        ID_TO_NAME = load_card_database()
-        st.success("Database carte caricato correttamente ✅")
-    except Exception as e:
-        st.error("Errore nel caricamento del database carte. Controlla la connessione.")
+try:
+    ID_TO_NAME = load_card_database_from_file()
+    if not ID_TO_NAME:
+        st.error("Il file cards.json è stato caricato ma non contiene dati validi.")
         st.stop()
+    else:
+        st.success(f"Database carte locale caricato correttamente ✅ ({len(ID_TO_NAME)} carte)")
+except FileNotFoundError:
+    st.error("File cards.json non trovato. Assicurati che sia nella stessa cartella di app.py.")
+    st.stop()
+except Exception as e:
+    st.error(f"Errore nel caricamento di cards.json: {e}")
+    st.stop()
 
 # ---------------------------------------------------------
 # 2) BANLIST
@@ -432,233 +452,214 @@ def parse_ydk(text: str):
 
 def convert_id_or_name(raw: str) -> str:
     raw = raw.strip()
-    if raw.isdigit() and raw in ID_TO_NAME:
-        return ID_TO_NAME[raw]
+    if raw.isdigit():
+        if raw in ID_TO_NAME:
+            return ID_TO_NAME[raw]
+        else:
+            # ID non trovato nel database
+            return f"[ID {raw} non trovato]"
     return raw
 
 # ---------------------------------------------------------
-# LAYOUT A SCHEDE
+# 5) GESTIONE STATO: DUE SCHERMATE
 # ---------------------------------------------------------
 
-tab_deck, tab_rules = st.tabs(["🧪 Analisi Deck", "📜 Regolamento"])
+if "analyzed" not in st.session_state:
+    st.session_state["analyzed"] = False
+if "report" not in st.session_state:
+    st.session_state["report"] = ""
+if "player_name" not in st.session_state:
+    st.session_state["player_name"] = ""
+if "deck_info" not in st.session_state:
+    st.session_state["deck_info"] = {}
 
 # ---------------------------------------------------------
-# TAB 1 – ANALISI DECK
+# SCHERMATA 1 – NOME + CARICAMENTO
 # ---------------------------------------------------------
 
-with tab_deck:
+if not st.session_state["analyzed"]:
     st.markdown('<div class="gx-card">', unsafe_allow_html=True)
+    st.markdown('<div class="gx-section-title">Step 1 – Inserisci il nome e carica il deck</div>', unsafe_allow_html=True)
 
-    st.markdown('<div class="gx-section-title">Caricamento Deck</div>', unsafe_allow_html=True)
-    col1, col2 = st.columns([1.2, 1])
-
-    with col1:
+    with st.form("deck_form"):
+        player_name = st.text_input("Nome giocatore", value=st.session_state["player_name"])
         uploaded = st.file_uploader("Carica un file .ydk da DuelingBook", type=["ydk"])
-        player_name = st.text_input("Nome giocatore (opzionale)", value="Giocatore")
+        submitted = st.form_submit_button("Analizza Deck 🔍")
 
-    with col2:
-        st.info(
-            "Formato match: **Bo3** (2 su 3) con siding.\n\n"
-            "Vittoria = **3 punti × M**\n"
-            "Sconfitta = **0 punti**"
-        )
-
-    if uploaded:
-        text = uploaded.read().decode("utf-8", errors="ignore")
-        main, extra, side = parse_ydk(text)
-
-        st.markdown("---")
-        st.markdown('<div class="gx-section-title">Struttura del Deck</div>', unsafe_allow_html=True)
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Main Deck", len(main))
-        c2.metric("Extra Deck", len(extra))
-        c3.metric("Side Deck", len(side))
-
-        if len(main) < 40:
-            st.error("Il Main Deck contiene meno di 40 carte. Il formato richiede almeno 40 carte.")
+    if submitted:
+        if not player_name.strip():
+            st.warning("Inserisci il nome del giocatore per procedere.")
+        elif not uploaded:
+            st.warning("Carica un file .ydk per procedere.")
         else:
-            # Conversione ID → Nome
-            main_names = [convert_id_or_name(c) for c in main]
-            side_names = [convert_id_or_name(c) for c in side]
+            st.session_state["player_name"] = player_name.strip()
+            text = uploaded.read().decode("utf-8", errors="ignore")
+            main, extra, side = parse_ydk(text)
 
-            # Conteggi e banlist
-            counts = Counter([normalize(c) for c in main_names + side_names])
-
-            violations = []
-            forbidden_used = []
-            limited_over = []
-            semi_over = []
-
-            for norm_name, count in counts.items():
-                limit = get_limit(norm_name)
-                if limit == 0 and count > 0:
-                    forbidden_used.append(norm_name)
-                    violations.append(f"PROIBITA: {norm_name} – {count} copie")
-                elif limit == 1 and count > 1:
-                    limited_over.append(norm_name)
-                    violations.append(f"LIMITATA: {norm_name} – {count} copie")
-                elif limit == 2 and count > 2:
-                    semi_over.append(norm_name)
-                    violations.append(f"SEMILIMITATA: {norm_name} – {count} copie")
-
-            # Carte premianti e moltiplicatore
-            rewarded_found = []
-            Y = 0.0
-            seen_rewarded = set()
-
-            for card in main_names:
-                norm = normalize(card)
-                if norm in REWARDED and norm not in seen_rewarded:
-                    val = REWARDED[norm]
-                    Y += val
-                    seen_rewarded.add(norm)
-                    rewarded_found.append((card, val))
-
-            M = 1 + Y
-
-            st.markdown("---")
-            st.markdown('<div class="gx-section-title">Esito Analisi</div>', unsafe_allow_html=True)
-
-            pill_container = st.container()
-            with pill_container:
-                pill_html = '<div>'
-                if forbidden_used:
-                    pill_html += f'<span class="pill pill-forbidden">Proibite: {len(forbidden_used)}</span>'
-                if limited_over:
-                    pill_html += f'<span class="pill pill-limited">Limitate (oltre limite): {len(limited_over)}</span>'
-                if semi_over:
-                    pill_html += f'<span class="pill pill-semi">Semi-limitate (oltre limite): {len(semi_over)}</span>'
-                pill_html += f'<span class="pill pill-mult">Moltiplicatore M: {M:.2f}x</span>'
-                pill_html += '</div>'
-                st.markdown(pill_html, unsafe_allow_html=True)
-
-            if violations:
-                st.error("Il deck presenta violazioni rispetto alla banlist GX Revival.")
-                st.markdown(
-                    "<div class='gx-mono'>" + "\n".join(f"- {v}" for v in violations) + "</div>",
-                    unsafe_allow_html=True
-                )
+            if len(main) < 40:
+                st.error("Il Main Deck contiene meno di 40 carte. Il formato richiede almeno 40 carte.")
             else:
-                st.success("Deck valido secondo la banlist GX Revival.")
+                # Conversione ID → Nome
+                main_names = [convert_id_or_name(c) for c in main]
+                extra_names = [convert_id_or_name(c) for c in extra]
+                side_names = [convert_id_or_name(c) for c in side]
 
-            st.markdown("---")
-            st.markdown('<div class="gx-section-title">Carte Premianti Trovate</div>', unsafe_allow_html=True)
-            if rewarded_found:
-                for name, val in rewarded_found:
-                    st.write(f"- **{name}** (+{val:.2f})")
-            else:
-                st.write("Nessuna carta premiante rilevata nel Main Deck.")
+                # Conteggi e banlist
+                counts = Counter([normalize(c) for c in main_names + side_names])
 
-            st.markdown("---")
-            st.markdown('<div class="gx-section-title">Moltiplicatore Finale</div>', unsafe_allow_html=True)
-            st.write(f"**Y totale:** {Y:.2f}")
-            st.write(f"**M = 1 + Y = {M:.2f}x**")
+                violations = []
+                forbidden_used = []
+                limited_over = []
+                semi_over = []
 
-            st.info(
-                f"⚔️ In caso di vittoria del match, {player_name} otterrà **3 × {M:.2f} = {3*M:.2f} punti**.\n"
-                f"In caso di sconfitta, il punteggio sarà **0 punti**."
-            )
+                for norm_name, count in counts.items():
+                    limit = get_limit(norm_name)
+                    if limit == 0 and count > 0:
+                        forbidden_used.append(norm_name)
+                        violations.append(f"PROIBITA: {norm_name} – {count} copie")
+                    elif limit == 1 and count > 1:
+                        limited_over.append(norm_name)
+                        violations.append(f"LIMITATA: {norm_name} – {count} copie")
+                    elif limit == 2 and count > 2:
+                        semi_over.append(norm_name)
+                        violations.append(f"SEMILIMITATA: {norm_name} – {count} copie")
+
+                # Carte premianti e moltiplicatore
+                rewarded_found = []
+                Y = 0.0
+                seen_rewarded = set()
+
+                for card in main_names:
+                    norm = normalize(card)
+                    if norm in REWARDED and norm not in seen_rewarded:
+                        val = REWARDED[norm]
+                        Y += val
+                        seen_rewarded.add(norm)
+                        rewarded_found.append((card, val))
+
+                M = 1 + Y
+
+                # Costruzione report testuale curato
+                report_lines = []
+                report_lines.append("🃏 TORNEO GX REVIVAL – REPORT DECK")
+                report_lines.append("")
+                report_lines.append(f"Giocatore: {st.session_state['player_name']}")
+                report_lines.append("")
+                report_lines.append("=== STRUTTURA DECK ===")
+                report_lines.append(f"Main Deck: {len(main_names)} carte")
+                report_lines.append(f"Extra Deck: {len(extra_names)} carte")
+                report_lines.append(f"Side Deck: {len(side_names)} carte")
+                report_lines.append("")
+                report_lines.append("=== MAIN DECK ===")
+                for c in main_names:
+                    report_lines.append(f"- {c}")
+                report_lines.append("")
+                report_lines.append("=== EXTRA DECK ===")
+                if extra_names:
+                    for c in extra_names:
+                        report_lines.append(f"- {c}")
+                else:
+                    report_lines.append("- (nessuna carta)")
+                report_lines.append("")
+                report_lines.append("=== SIDE DECK ===")
+                if side_names:
+                    for c in side_names:
+                        report_lines.append(f"- {c}")
+                else:
+                    report_lines.append("- (nessuna carta)")
+                report_lines.append("")
+                report_lines.append("=== BANLIST – VIOLAZIONI ===")
+                if violations:
+                    for v in violations:
+                        report_lines.append(f"- {v}")
+                else:
+                    report_lines.append("Nessuna violazione rispetto alla banlist GX Revival.")
+                report_lines.append("")
+                report_lines.append("=== CARTE PREMIANTI ===")
+                if rewarded_found:
+                    for name, val in rewarded_found:
+                        report_lines.append(f"- {name} (+{val:.2f})")
+                else:
+                    report_lines.append("Nessuna carta premiante rilevata nel Main Deck.")
+                report_lines.append("")
+                report_lines.append("=== MOLTIPLICATORE ===")
+                report_lines.append(f"Y totale: {Y:.2f}")
+                report_lines.append(f"M = 1 + Y = {M:.2f}x")
+                report_lines.append("")
+                report_lines.append("=== PUNTEGGIO MATCH ===")
+                report_lines.append(f"In caso di vittoria del match: 3 × {M:.2f} = {3*M:.2f:.2f} punti")
+                report_lines.append("In caso di sconfitta: 0 punti")
+
+                report_text = "\n".join(report_lines)
+
+                st.session_state["report"] = report_text
+                st.session_state["deck_info"] = {
+                    "main_len": len(main_names),
+                    "extra_len": len(extra_names),
+                    "side_len": len(side_names),
+                    "violations": violations,
+                    "forbidden_used": forbidden_used,
+                    "limited_over": limited_over,
+                    "semi_over": semi_over,
+                    "rewarded_found": rewarded_found,
+                    "Y": Y,
+                    "M": M,
+                }
+                st.session_state["analyzed"] = True
+                st.experimental_rerun()
 
     st.markdown('</div>', unsafe_allow_html=True)
 
 # ---------------------------------------------------------
-# TAB 2 – REGOLAMENTO
+# SCHERMATA 2 – RISULTATO + REPORT
 # ---------------------------------------------------------
 
-with tab_rules:
+else:
     st.markdown('<div class="gx-card">', unsafe_allow_html=True)
-    st.markdown("### 📜 Regolamento Ufficiale – Torneo GX Revival")
+    st.markdown('<div class="gx-section-title">Step 2 – Risultato Analisi</div>', unsafe_allow_html=True)
 
-    st.markdown(
-        """
-**1. Formato delle Carte Ammesse**
+    info = st.session_state["deck_info"]
+    player_name = st.session_state["player_name"]
 
-- Sono ammesse tutte le carte stampate fino a **Marzo 2008**  
-- Carte **Fusione** e **Rituale** incluse  
-- Carte **Synchro escluse**  
-- Carte post‑2008 ammesse solo se:
-  - non sono game‑breaking  
-  - non costituiscono il core del mazzo  
-  - sono usate come supporto
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Giocatore", player_name)
+    c2.metric("Main Deck", info["main_len"])
+    c3.metric("Extra Deck", info["extra_len"])
+    c4.metric("Side Deck", info["side_len"])
 
-L’organizzazione si riserva la valutazione finale sull’ammissibilità di carte post‑2008.
+    pill_html = '<div style="margin-top:0.7rem;">'
+    if info["forbidden_used"]:
+        pill_html += f'<span class="pill pill-forbidden">Proibite: {len(info["forbidden_used"])}</span>'
+    if info["limited_over"]:
+        pill_html += f'<span class="pill pill-limited">Limitate oltre limite: {len(info["limited_over"])}</span>'
+    if info["semi_over"]:
+        pill_html += f'<span class="pill pill-semi">Semi-limitate oltre limite: {len(info["semi_over"])}</span>'
+    pill_html += f'<span class="pill pill-mult">Moltiplicatore M: {info["M"]:.2f}x</span>'
+    pill_html += '</div>'
+    st.markdown(pill_html, unsafe_allow_html=True)
 
----
+    if info["violations"]:
+        st.error("Il deck presenta violazioni rispetto alla banlist GX Revival.")
+    else:
+        st.success("Deck valido secondo la banlist GX Revival.")
 
-**2. Banlist GX Revival**
+    st.markdown("---")
+    st.markdown("#### Report completo")
 
-- **Proibite (0 copie)**: carte che generano vantaggi eccessivi o situazioni non interattive  
-- **Limitate (1 copia)**: carte potenti ma gestibili  
-- **Semilimitate (2 copie)**: carte forti ma non oppressive  
+    st.markdown(f"<div class='gx-mono'>{st.session_state['report']}</div>", unsafe_allow_html=True)
 
-La lista completa è integrata nel sistema di controllo del Programma GX Revival.
-
----
-
-**3. Carte Premianti e Moltiplicatore**
-
-Alcune carte sono **premianti** e contribuiscono al valore **Y**:
-
-- **Tier A** → +0.15  
-- **Tier B** → +0.10  
-- **Tier C** → +0.05  
-
-Il moltiplicatore finale è:
-
-> **M = 1 + Y**
-
-Ogni carta premiante conta **una sola volta**, indipendentemente dal numero di copie.
-
----
-
-**4. Modalità di Calcolo del Punteggio ⚔️**
-
-- Ogni sfida è un **match al meglio delle 3** (Bo3), con siding consentito  
-- Per vincere il match servono **almeno 2 duelli su 3**  
-
-Punteggio:
-
-- **Vittoria del match** → 3 punti × M  
-- **Sconfitta del match** → 0 punti  
-
----
-
-**5. Obblighi dei Partecipanti**
-
-Ogni giocatore deve:
-
-- Creare un account su **DuelingBook**  
-- Inserire il proprio mazzo e scaricarlo in formato `.ydk`  
-- Caricare il file nel **Programma GX Revival**  
-- Verificare il deck prima dell’inizio del torneo  
-- Accettare il moltiplicatore calcolato come parte del sistema di punteggio  
-- Rispettare le regole di comportamento e fair play  
-
----
-
-**6. Arbitraggio e Ruling**
-
-Ogni incontro è supervisionato da un **Judge ufficiale** (umano o AI), incaricato di:
-
-- verificare la corretta applicazione delle regole  
-- dirimere dubbi sulle interazioni tra carte  
-- garantire coerenza con lo spirito dell’era GX  
-
-Esempio di ruling:
-- *Tributo Torrenziale* non può essere attivato in risposta all’evocazione di un Recruiter.
-
-Il giudizio del Judge è **vincolante**.
-
----
-
-**7. Messaggio Conclusivo 🌟**
-
-Il Torneo GX Revival è un omaggio all’era GX:  
-non conta solo vincere, ma farlo con creatività, rispetto e passione.
-
-Che i vostri deck raccontino chi siete come duellanti,  
-e che ogni match sia un ricordo degno della Duel Academy.
-        """
+    st.download_button(
+        label="📄 Scarica report come .txt",
+        data=st.session_state["report"],
+        file_name=f"{player_name.replace(' ', '_')}_GX_Revival_report.txt",
+        mime="text/plain",
     )
+
+    st.markdown("---")
+    if st.button("🔁 Nuova analisi"):
+        st.session_state["analyzed"] = False
+        st.session_state["report"] = ""
+        st.session_state["deck_info"] = {}
+        st.experimental_rerun()
 
     st.markdown('</div>', unsafe_allow_html=True)
